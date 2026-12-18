@@ -52,7 +52,7 @@ git -C "$repo" commit -q -am "feature work"
 git -C "$repo" switch -q main
 
 ok=$(snap --path "$repo" --title sample --class folio)
-jq -e '.ok == true and .branch == "main" and (.branches | length) == 2 and (.commits | length) >= 2' <<<"$ok" >/dev/null \
+jq -e '.ok == true and .branch == "main" and (.branches | length) == 2 and (.commits | length) >= 2 and .dirty == false and .worktree.staged == 0 and .worktree.modified == 0 and .worktree.untracked == 0 and (.worktree.entries | length) == 0' <<<"$ok" >/dev/null \
   || fail "repo snapshot was not the expected graph: $ok"
 jq -e '.commits[0].subject | type == "string"' <<<"$ok" >/dev/null || fail "commit subject missing"
 current=$(jq -er '[.branches[] | select(.current)] | length' <<<"$ok")
@@ -182,12 +182,20 @@ refused_remote=$(GIT_TREE_VIEW=origin/main snap --path "$gone" --title gone --cl
 
 echo dirty >> "$repo/file"
 dirty_view=$(GIT_TREE_VIEW=feature snap --path "$repo" --title sample --class folio)
-jq -e '.ok == true and .branch == "main" and .viewing == "feature" and .dirty == true' <<<"$dirty_view" >/dev/null \
+jq -e '.ok == true and .branch == "main" and .viewing == "feature" and .dirty == true and .worktree.modified == 1 and .worktree.staged == 0 and .worktree.untracked == 0 and .worktree.entries[0].status == " M" and .worktree.entries[0].path == "file"' <<<"$dirty_view" >/dev/null \
   || fail "a dirty work tree should still be readable: $dirty_view"
 [[ $(git -C "$repo" branch --show-current) == main ]] || fail "reading a dirty tree changed the checkout"
 [[ $(git -C "$repo" status --porcelain) == ' M file' ]] || fail "reading a branch changed a file"
 
+copy_hits=$(grep -n 'wl-copy' Tree.qml || true)
+[[ -n $copy_hits ]] || fail "clipboard copy is missing"
+if grep -n 'wl-copy' Tree.qml | grep -v -F '["wl-copy"]' >&2; then
+  fail "wl-copy must run with no arguments"
+fi
+grep -q 'copyProc.write(root.copyPayload)' Tree.qml || fail "clipboard text must be written to wl-copy stdin"
+
 "$root/tests/hostile.sh"
 "$root/tests/argv.sh"
+"$root/tests/dirty.sh"
 
 echo "validate: ok"

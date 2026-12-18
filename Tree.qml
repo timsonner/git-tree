@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
@@ -46,8 +47,6 @@ Item {
   property bool detached: false
   property bool dirty: false
   property var branches: []
-  property var commits: []
-  property int laneCount: 1
   property string detailHash: ""
   property bool detailLoading: false
   property string detailError: ""
@@ -65,6 +64,22 @@ Item {
   property string hoverBranch: ""
   property var hoverRow: null
   property double backAt: 0
+  property string activePane: "branches"
+  property int branchCursor: 0
+  property int commitCursor: 0
+  property string query: ""
+  property bool queryOpen: false
+  property bool revealQueued: false
+  property var rawCommits: []
+  property int stagedCount: 0
+  property int modifiedCount: 0
+  property int untrackedCount: 0
+  property var changes: []
+  property bool changesTruncated: false
+  property bool dirtyOpen: false
+  property string copyPayload: ""
+  property string copyFlash: ""
+  property bool copyAgain: false
 
   readonly property int rowHeight: Style.space(32)
   readonly property int laneWidth: Style.space(16)
@@ -110,11 +125,91 @@ Item {
   }
   readonly property string hintText: {
     var lang = strings.language
+    if (root.query.length > 0)
+      return strings.t("hint.filter")
     if (root.detailHash.length > 0)
       return strings.t("hint.back")
     if (root.viewing.length > 0)
       return strings.t("hint.branch")
     return strings.t("hint.dismiss")
+  }
+  readonly property string dirtyLine: {
+    var lang = strings.language
+    if (!root.dirty)
+      return ""
+    var parts = []
+    if (root.stagedCount > 0)
+      parts.push(strings.tn("dirty.staged", root.stagedCount).arg(Commons.I18n.formatNumber(root.stagedCount)))
+    if (root.modifiedCount > 0)
+      parts.push(strings.tn("dirty.modified", root.modifiedCount).arg(Commons.I18n.formatNumber(root.modifiedCount)))
+    if (root.untrackedCount > 0)
+      parts.push(strings.tn("dirty.untracked", root.untrackedCount).arg(Commons.I18n.formatNumber(root.untrackedCount)))
+    if (parts.length === 0)
+      return strings.t("header.dirty")
+    return strings.t("header.dirty") + "  " + parts.join("  ")
+  }
+  readonly property string monoFamily: {
+    var family = ""
+    if (Style.font && Style.font.family)
+      family = String(Style.font.family)
+    if (family.length === 0)
+      family = "monospace"
+    return family
+  }
+  readonly property var monoFamilies: [root.monoFamily, "monospace", "DejaVu Sans Mono", "Noto Sans Mono"]
+  readonly property real monoAdvance: monoProbe.width > 0 ? monoProbe.width / 16 : Style.font.caption * 0.6
+  readonly property var shownBranches: {
+    var q = String(root.query || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var src = root.branches || []
+    if (q.length === 0)
+      return src
+    var out = []
+    var i
+    for (i = 0; i < src.length; i++) {
+      if (root.branchMatches(src[i], q))
+        out.push(src[i])
+    }
+    return out
+  }
+  readonly property var shown: {
+    var q = String(root.query || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var src = root.rawCommits || []
+    var picked = []
+    var i
+    if (q.length === 0) {
+      picked = src
+    } else {
+      for (i = 0; i < src.length; i++) {
+        if (root.commitMatches(src[i], q))
+          picked.push(src[i])
+      }
+    }
+    var names = []
+    var branches = root.branches || []
+    for (i = 0; i < branches.length; i++) {
+      if (branches[i] && branches[i].name)
+        names.push(String(branches[i].name))
+    }
+    var laid = Graph.layout(picked)
+    return {
+      commits: Graph.labelLines(laid.commits, names),
+      lanes: Math.max(1, laid.width || 1)
+    }
+  }
+  readonly property var shownCommits: (root.shown && root.shown.commits) ? root.shown.commits : []
+  readonly property int shownLanes: (root.shown && root.shown.lanes) ? Number(root.shown.lanes) : 1
+  readonly property int detailContentWidth: {
+    var stat = (root.detail && root.detail.stat) ? String(root.detail.stat) : ""
+    var chars = root.maxChars(stat)
+    var lines = root.diffLines || []
+    var i
+    for (i = 0; i < lines.length; i++) {
+      var n = String(lines[i] || "").length
+      if (n > chars)
+        chars = n
+    }
+    var advance = root.monoAdvance > 0 ? root.monoAdvance : 7
+    return Math.ceil((chars + 2) * advance)
   }
   readonly property string viewNote: {
     var lang = strings.language
@@ -297,6 +392,261 @@ Item {
     return "transparent"
   }
 
+  function queryKey() {
+    return String(root.query || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+  }
+
+  function containsQuery(text, q) {
+    return String(text || "").toLowerCase().indexOf(q) >= 0
+  }
+
+  function branchMatches(branch, q) {
+    if (!q || q.length === 0)
+      return true
+    if (!branch)
+      return false
+    return root.containsQuery(branch.name, q) || root.containsQuery(branch.subject, q) || root.containsQuery(branch.hash, q)
+  }
+
+  function commitMatches(commit, q) {
+    if (!q || q.length === 0)
+      return true
+    if (!commit)
+      return false
+    if (root.containsQuery(commit.subject, q) || root.containsQuery(commit.short, q) || root.containsQuery(commit.hash, q))
+      return true
+    var refs = commit.refs || []
+    var i
+    for (i = 0; i < refs.length; i++) {
+      if (root.containsQuery(refs[i], q))
+        return true
+    }
+    return false
+  }
+
+  function maxChars(text) {
+    var parts = String(text || "").split("\n")
+    var max = 0
+    var i
+    for (i = 0; i < parts.length; i++) {
+      if (parts[i].length > max)
+        max = parts[i].length
+    }
+    return max
+  }
+
+  function paneActive(name) {
+    return root.detailHash.length === 0 && root.reason === "" && root.activePane === name
+  }
+
+  function placeCursors(resetCommit) {
+    var branches = root.shownBranches || []
+    var found = 0
+    var i
+    for (i = 0; i < branches.length; i++) {
+      if (branches[i] && branches[i].name === root.focusBranch) {
+        found = i
+        break
+      }
+    }
+    if (branches.length === 0)
+      root.branchCursor = 0
+    else
+      root.branchCursor = Math.max(0, Math.min(found, branches.length - 1))
+    if (resetCommit) {
+      root.commitCursor = 0
+      return
+    }
+    var commits = root.shownCommits || []
+    if (commits.length === 0)
+      root.commitCursor = 0
+    else if (root.commitCursor >= commits.length)
+      root.commitCursor = commits.length - 1
+    else if (root.commitCursor < 0)
+      root.commitCursor = 0
+  }
+
+  function revealBranchAt(index) {
+    if (!branchFlick || index < 0)
+      return
+    var row = branchRepeater.itemAt(index)
+    if (!row) {
+      if (!root.revealQueued) {
+        root.revealQueued = true
+        Qt.callLater(function() {
+          root.revealQueued = false
+          root.revealBranchAt(root.branchCursor)
+        })
+      }
+      return
+    }
+    var top = row.y
+    var bottom = top + row.height
+    var viewTop = branchFlick.contentY
+    var viewBottom = viewTop + branchFlick.height
+    if (top < viewTop)
+      branchFlick.contentY = Math.max(0, top)
+    else if (bottom > viewBottom)
+      branchFlick.contentY = Math.max(0, bottom - branchFlick.height)
+  }
+
+  function revealCommitAt(index) {
+    if (!historyFlick)
+      return
+    var commits = root.shownCommits || []
+    if (index < 0 || commits.length === 0)
+      return
+    var top = index * root.rowHeight
+    var bottom = top + root.rowHeight
+    var viewTop = historyFlick.contentY
+    var viewBottom = viewTop + historyFlick.height
+    if (top < viewTop)
+      historyFlick.contentY = Math.max(0, top)
+    else if (bottom > viewBottom)
+      historyFlick.contentY = Math.max(0, bottom - historyFlick.height)
+  }
+
+  function revealCursor() {
+    if (root.activePane === "commits")
+      root.revealCommitAt(root.commitCursor)
+    else
+      root.revealBranchAt(root.branchCursor)
+  }
+
+  function moveCursor(delta) {
+    if (root.activePane === "commits") {
+      var commits = root.shownCommits || []
+      if (commits.length === 0)
+        return
+      root.commitCursor = Math.max(0, Math.min(commits.length - 1, root.commitCursor + delta))
+      root.revealCommitAt(root.commitCursor)
+      return
+    }
+    var branches = root.shownBranches || []
+    if (branches.length === 0)
+      return
+    root.branchCursor = Math.max(0, Math.min(branches.length - 1, root.branchCursor + delta))
+    root.revealBranchAt(root.branchCursor)
+  }
+
+  function switchPane(direction) {
+    if (root.detailHash.length > 0 || root.reason !== "")
+      return
+    root.activePane = direction < 0 ? "branches" : "commits"
+    keyCatcher.forceActiveFocus()
+    root.revealCursor()
+  }
+
+  function activateCursor() {
+    if (root.detailHash.length > 0 || root.reason !== "")
+      return
+    if (root.activePane === "commits") {
+      var commits = root.shownCommits || []
+      var commit = commits[root.commitCursor]
+      if (commit)
+        root.openCommit(commit.hash)
+      return
+    }
+    var branches = root.shownBranches || []
+    var branch = branches[root.branchCursor]
+    if (branch && branch.name)
+      root.selectBranch(branch.name)
+  }
+
+  function scrollDetail(direction) {
+    if (!detailList)
+      return
+    var step = Math.max(root.rowHeight, Style.space(48))
+    var next = detailList.contentY + direction * step
+    var maxY = Math.max(0, detailList.contentHeight - detailList.height)
+    detailList.contentY = Math.max(0, Math.min(maxY, next))
+  }
+
+  function openQuery() {
+    if (!root.opened || root.reason !== "")
+      return
+    root.queryOpen = true
+    Qt.callLater(function() { queryField.forceActiveFocus() })
+  }
+
+  function handleKeys(event) {
+    if (!event)
+      return
+    if (event.key === Qt.Key_Escape) {
+      root.back()
+      event.accepted = true
+      return
+    }
+    if (root.reason !== "")
+      return
+    var bare = event.modifiers === Qt.NoModifier
+    if (bare && event.key === Qt.Key_Slash) {
+      root.openQuery()
+      event.accepted = true
+      return
+    }
+    if (root.detailHash.length > 0) {
+      if (bare && (event.key === Qt.Key_Up || event.key === Qt.Key_K)) {
+        root.scrollDetail(-1)
+        event.accepted = true
+      } else if (bare && (event.key === Qt.Key_Down || event.key === Qt.Key_J)) {
+        root.scrollDetail(1)
+        event.accepted = true
+      }
+      return
+    }
+    if (bare && (event.key === Qt.Key_Up || event.key === Qt.Key_K)) {
+      root.moveCursor(-1)
+      event.accepted = true
+    } else if (bare && (event.key === Qt.Key_Down || event.key === Qt.Key_J)) {
+      root.moveCursor(1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Tab && event.modifiers === Qt.NoModifier) {
+      root.switchPane(1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && (event.modifiers & Qt.ShiftModifier))) {
+      root.switchPane(-1)
+      event.accepted = true
+    } else if (bare && event.key === Qt.Key_Left) {
+      root.switchPane(-1)
+      event.accepted = true
+    } else if (bare && event.key === Qt.Key_Right) {
+      root.switchPane(1)
+      event.accepted = true
+    } else if (bare && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+      root.activateCursor()
+      event.accepted = true
+    }
+  }
+
+  function copyText(value, flash) {
+    var text = String(value || "")
+    if (text.length === 0 || text.indexOf("\u0000") >= 0)
+      return
+    root.copyPayload = text
+    root.copyFlash = String(flash || "")
+    copyFlashTimer.restart()
+    if (copyProc.running) {
+      root.copyAgain = true
+      copyProc.running = false
+      return
+    }
+    root.startCopy()
+  }
+
+  function startCopy() {
+    copyProc.stdinEnabled = true
+    copyProc.command = ["wl-copy"]
+    copyProc.running = true
+  }
+
+  function resetQuery() {
+    root.query = ""
+    root.queryOpen = false
+    root.copyFlash = ""
+    root.copyAgain = false
+  }
+
   function personText(commit) {
     if (!commit)
       return ""
@@ -315,6 +665,10 @@ Item {
     root.detailLoading = false
     root.detailError = ""
     root.showAgain = false
+    if (detailList) {
+      detailList.contentX = 0
+      detailList.contentY = 0
+    }
     if (showProc.running)
       showProc.running = false
   }
@@ -324,8 +678,17 @@ Item {
     if (now - root.backAt < 80)
       return
     root.backAt = now
+    if (root.query.length > 0) {
+      root.query = ""
+      return
+    }
+    if (root.queryOpen) {
+      root.queryOpen = false
+      keyCatcher.forceActiveFocus()
+    }
     if (root.detailHash.length > 0) {
       root.clearDetail()
+      keyCatcher.forceActiveFocus()
       return
     }
     if (root.viewing.length > 0 && root.pathText.length > 0 && root.helperPath.length > 0) {
@@ -360,8 +723,10 @@ Item {
     root.diffCut = false
     root.detailError = ""
     root.detailLoading = true
-    detailFlick.contentX = 0
-    detailFlick.contentY = 0
+    if (detailList) {
+      detailList.contentX = 0
+      detailList.contentY = 0
+    }
     root.showToken += 1
     showProc.token = root.showToken
     if (showProc.running) {
@@ -403,6 +768,9 @@ Item {
 
   function close() {
     root.wantOpen = false
+    root.resetQuery()
+    root.dirtyOpen = false
+    root.activePane = "branches"
     root.viewing = ""
     root.viewError = ""
     root.viewBusy = ""
@@ -428,6 +796,9 @@ Item {
 
   function open(payloadJson) {
     root.clearDetail()
+    root.resetQuery()
+    root.dirtyOpen = false
+    root.activePane = "branches"
     root.viewing = ""
     root.viewError = ""
     root.viewBusy = ""
@@ -462,45 +833,31 @@ Item {
       root.open("{}")
   }
 
+  function applyWorktree(data) {
+    var work = (data && data.worktree) ? data.worktree : {}
+    root.dirty = !!(data && data.dirty === true)
+    root.stagedCount = Number(work.staged) || 0
+    root.modifiedCount = Number(work.modified) || 0
+    root.untrackedCount = Number(work.untracked) || 0
+    root.changes = work.entries || []
+    root.changesTruncated = work.truncated === true
+    if (!root.dirty)
+      root.dirtyOpen = false
+  }
+
   function applyGraph(data) {
     root.reason = ""
     root.branchName = String(data.branch || "")
     root.headShort = String(data.head || "")
     root.detached = data.detached === true
-    root.dirty = data.dirty === true
+    root.applyWorktree(data)
     root.branches = data.branches || []
-    var laid = Graph.layout(data.commits || [])
-    var branchNames = []
-    var b
-    for (b = 0; b < root.branches.length; b++) {
-      if (root.branches[b] && root.branches[b].name)
-        branchNames.push(String(root.branches[b].name))
-    }
+    root.rawCommits = data.commits || []
     root.hoverBranch = ""
     root.hoverRow = null
-    root.commits = Graph.labelLines(laid.commits, branchNames)
-    root.laneCount = Math.max(1, laid.width || 1)
     root.opened = true
-    Qt.callLater(root.revealFocusBranch)
-  }
-
-  function revealFocusBranch() {
-    var name = root.focusBranch
-    if (name.length === 0)
-      return
-    var i
-    for (i = 0; i < branchRepeater.count; i++) {
-      var row = branchRepeater.itemAt(i)
-      if (!row || !row.branch || row.branch.name !== name)
-        continue
-      var top = row.y
-      var bottom = top + row.height
-      if (top < branchFlick.contentY)
-        branchFlick.contentY = Math.max(0, top)
-      else if (bottom > branchFlick.contentY + branchFlick.height)
-        branchFlick.contentY = Math.max(0, bottom - branchFlick.height)
-      return
-    }
+    root.placeCursors(true)
+    Qt.callLater(root.revealCursor)
   }
 
   function finishRead(token, output) {
@@ -518,7 +875,8 @@ Item {
       root.pathText = ""
       root.titleText = ""
       root.branches = []
-      root.commits = []
+      root.rawCommits = []
+      root.applyWorktree(null)
       root.opened = true
       return
     }
@@ -529,10 +887,9 @@ Item {
       root.branchName = ""
       root.headShort = ""
       root.detached = false
-      root.dirty = false
+      root.applyWorktree(null)
       root.branches = []
-      root.commits = []
-      root.laneCount = 1
+      root.rawCommits = []
       root.opened = true
       return
     }
@@ -622,9 +979,91 @@ Item {
       root.dismiss()
   }
 
+  onQueryChanged: {
+    if (queryField && queryField.text !== root.query)
+      queryField.text = root.query
+    if (String(root.query || "").length === 0)
+      root.placeCursors(false)
+    else {
+      root.branchCursor = 0
+      root.commitCursor = 0
+    }
+    Qt.callLater(root.revealCursor)
+  }
+
+  TextMetrics {
+    id: monoProbe
+    font.family: root.monoFamily
+    font.pixelSize: Style.font.caption
+    text: "0000000000000000"
+  }
+
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
+  }
+
+  Timer {
+    id: copyFlashTimer
+    interval: 1400
+    onTriggered: root.copyFlash = ""
+  }
+
+  Process {
+    id: copyProc
+    stdinEnabled: false
+    command: ["wl-copy"]
+    stderr: StdioCollector {
+      onStreamFinished: {
+        var err = String(text || "").trim()
+        if (err.length > 0)
+          console.warn("git-tree:", err)
+      }
+    }
+    onRunningChanged: {
+      if (!copyProc.running)
+        return
+      Qt.callLater(function() {
+        if (!copyProc.running)
+          return
+        copyProc.write(root.copyPayload)
+        copyProc.stdinEnabled = false
+      })
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && !root.copyAgain)
+        root.copyFlash = ""
+      if (root.copyAgain && root.wantOpen) {
+        root.copyAgain = false
+        Qt.callLater(function() { root.startCopy() })
+      }
+    }
+  }
+
+  component ThinScrollBar: ScrollBar {
+    policy: ScrollBar.AsNeeded
+    implicitWidth: Math.max(4, Style.space(5))
+    padding: Math.max(1, Style.space(1))
+    contentItem: Rectangle {
+      implicitWidth: Math.max(3, Style.space(3))
+      radius: width / 2
+      color: root.foreground
+      opacity: 0.4
+    }
+    background: Item {
+      implicitWidth: Math.max(4, Style.space(5))
+    }
+  }
+
+  component ThinScrollIndicator: ScrollIndicator {
+    implicitWidth: Math.max(3, Style.space(4))
+    padding: Math.max(1, Style.space(1))
+    contentItem: Rectangle {
+      implicitWidth: Math.max(2, Style.space(3))
+      radius: width / 2
+      color: root.foreground
+      opacity: 0.28
+    }
   }
 
   Connections {
@@ -822,9 +1261,8 @@ Item {
         id: keyCatcher
         anchors.fill: parent
         focus: true
-        Keys.onEscapePressed: function(event) {
-          root.back()
-          event.accepted = true
+        Keys.onPressed: function(event) {
+          root.handleKeys(event)
         }
       }
 
@@ -836,98 +1274,229 @@ Item {
         anchors.bottomMargin: card.contentBottomInset
         anchors.leftMargin: card.contentLeftInset
 
-        Text {
-          id: heading
+        Column {
+          id: headerStack
           anchors.left: parent.left
           anchors.right: parent.right
-          textFormat: Text.PlainText
-          text: root.headingText
-          color: root.foreground
-          font.family: Style.font.family
-          font.pixelSize: Style.font.heading
-          font.weight: Font.DemiBold
-          elide: Text.ElideRight
-        }
+          anchors.top: parent.top
+          spacing: Style.spacing.xs
 
-        Text {
-          id: pathLine
-          anchors.top: heading.bottom
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.topMargin: Style.spacing.xs
-          visible: root.shownPath.length > 0
-          textFormat: Text.PlainText
-          text: root.shownPath
-          color: root.foreground
-          opacity: 0.62
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          elide: Text.ElideMiddle
-        }
+          Text {
+            id: heading
+            width: headerStack.width
+            textFormat: Text.PlainText
+            text: root.headingText
+            color: root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.heading
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+          }
 
-        Text {
-          id: branchLabel
-          anchors.top: pathLine.visible ? pathLine.bottom : heading.bottom
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.topMargin: Style.spacing.xs
-          visible: text.length > 0
-          textFormat: Text.PlainText
-          text: root.branchLine
-          color: root.foreground
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          elide: Text.ElideRight
-        }
+          Text {
+            id: pathLine
+            width: headerStack.width
+            visible: root.shownPath.length > 0
+            textFormat: Text.PlainText
+            text: root.shownPath
+            color: root.foreground
+            opacity: 0.62
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            elide: Text.ElideMiddle
+          }
 
-        Text {
-          id: dirtyLabel
-          anchors.top: branchLabel.visible ? branchLabel.bottom : (pathLine.visible ? pathLine.bottom : heading.bottom)
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.topMargin: Style.spacing.xs
-          visible: root.reason === "" && root.dirty
-          textFormat: Text.PlainText
-          text: strings.t("header.dirty")
-          color: Commons.Color.urgent
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          elide: Text.ElideRight
-        }
+          Text {
+            id: branchLabel
+            width: headerStack.width
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            text: root.branchLine
+            color: root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            elide: Text.ElideRight
+          }
 
-        Text {
-          id: viewLabel
-          anchors.top: dirtyLabel.visible ? dirtyLabel.bottom : (branchLabel.visible ? branchLabel.bottom : (pathLine.visible ? pathLine.bottom : heading.bottom))
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.topMargin: Style.spacing.xs
-          visible: root.reason === "" && root.viewNote.length > 0
-          textFormat: Text.PlainText
-          text: root.viewNote
-          color: root.viewError === "view-failed" ? Commons.Color.urgent : Commons.Color.accent
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          elide: Text.ElideRight
-        }
+          Item {
+            id: dirtyBadge
+            width: headerStack.width
+            height: dirtyText.implicitHeight
+            visible: root.reason === "" && root.dirty
 
-        Text {
-          id: messageText
-          anchors.top: viewLabel.visible ? viewLabel.bottom : dirtyLabel.bottom
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.topMargin: Style.spacing.lg
-          visible: root.message.length > 0
-          textFormat: Text.PlainText
-          wrapMode: Text.WordWrap
-          text: root.message
-          color: root.foreground
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
+            Text {
+              id: dirtyText
+              width: parent.width
+              textFormat: Text.PlainText
+              text: (root.dirtyOpen ? "- " : "+ ") + root.dirtyLine
+              color: Commons.Color.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.dirtyOpen = !root.dirtyOpen
+            }
+          }
+
+          Flickable {
+            id: dirtyFlick
+            width: headerStack.width
+            visible: root.dirtyOpen && root.dirty && root.reason === ""
+            height: visible ? Math.min(Style.space(180), dirtyColumn.implicitHeight + Style.spacing.xs) : 0
+            clip: true
+            contentWidth: width
+            contentHeight: dirtyColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+
+            Column {
+              id: dirtyColumn
+              width: dirtyFlick.width
+              spacing: Style.spacing.xs
+
+              Repeater {
+                model: root.changes
+                delegate: Row {
+                  required property var modelData
+                  width: dirtyColumn.width
+                  spacing: Style.spacing.sm
+
+                  Text {
+                    width: Math.max(Style.space(16), Math.ceil(root.monoAdvance * 2))
+                    textFormat: Text.PlainText
+                    text: String(modelData.status || "")
+                    color: root.foreground
+                    font.family: root.monoFamily
+                    font.families: root.monoFamilies
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  Text {
+                    width: Math.max(0, parent.width - Math.max(Style.space(16), Math.ceil(root.monoAdvance * 2)) - Style.spacing.sm)
+                    textFormat: Text.PlainText
+                    text: String(modelData.path || "")
+                    color: root.foreground
+                    font.family: root.monoFamily
+                    font.families: root.monoFamilies
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideMiddle
+                  }
+                }
+              }
+
+              Text {
+                width: dirtyColumn.width
+                visible: root.changesTruncated
+                textFormat: Text.PlainText
+                text: strings.t("dirty.more")
+                color: root.foreground
+                opacity: 0.62
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            ScrollBar.vertical: ThinScrollBar {}
+            ScrollIndicator.vertical: ThinScrollIndicator {}
+          }
+
+          Text {
+            id: viewLabel
+            width: headerStack.width
+            visible: root.reason === "" && root.viewNote.length > 0
+            textFormat: Text.PlainText
+            text: root.viewNote
+            color: root.viewError === "view-failed" ? Commons.Color.urgent : Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            elide: Text.ElideRight
+          }
+
+          Rectangle {
+            id: searchRow
+            width: headerStack.width
+            visible: root.queryOpen || root.query.length > 0
+            height: visible ? queryField.implicitHeight + Style.spacing.sm * 2 : 0
+            radius: Style.space(6)
+            color: Commons.Color.menu.selectedBackground
+            border.width: Math.max(1, Style.space(1))
+            border.color: Commons.Color.accent
+
+            Text {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.spacing.sm
+              anchors.rightMargin: Style.spacing.sm
+              visible: queryField.text.length === 0
+              textFormat: Text.PlainText
+              text: strings.t("search.placeholder")
+              color: root.foreground
+              opacity: 0.45
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
+            }
+
+            TextInput {
+              id: queryField
+              anchors.fill: parent
+              anchors.margins: Style.spacing.sm
+              color: root.foreground
+              selectionColor: Commons.Color.accent
+              selectedTextColor: root.background
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              clip: true
+              selectByMouse: true
+              onTextChanged: {
+                if (root.query !== text)
+                  root.query = text
+              }
+              Keys.onEscapePressed: function(event) {
+                root.back()
+                event.accepted = true
+              }
+              Keys.onReturnPressed: function(event) {
+                keyCatcher.forceActiveFocus()
+                event.accepted = true
+              }
+              Keys.onEnterPressed: function(event) {
+                keyCatcher.forceActiveFocus()
+                event.accepted = true
+              }
+              Keys.onTabPressed: function(event) {
+                root.switchPane(1)
+                event.accepted = true
+              }
+              Keys.onBacktabPressed: function(event) {
+                root.switchPane(-1)
+                event.accepted = true
+              }
+            }
+          }
+
+          Text {
+            id: messageText
+            width: headerStack.width
+            visible: root.message.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            text: root.message
+            color: root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
         }
 
         Item {
           id: columns
-          anchors.top: messageText.visible ? messageText.bottom : (viewLabel.visible ? viewLabel.bottom : dirtyLabel.bottom)
+          anchors.top: headerStack.bottom
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: hint.top
@@ -948,8 +1517,8 @@ Item {
               anchors.right: parent.right
               textFormat: Text.PlainText
               text: strings.t("branches")
-              color: root.foreground
-              opacity: 0.62
+              color: root.paneActive("branches") ? Commons.Color.accent : root.foreground
+              opacity: root.paneActive("branches") ? 1 : 0.62
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
             }
@@ -965,6 +1534,8 @@ Item {
               contentWidth: width
               contentHeight: branchColumn.implicitHeight
               boundsBehavior: Flickable.StopAtBounds
+              ScrollBar.vertical: ThinScrollBar {}
+              ScrollIndicator.vertical: ThinScrollIndicator {}
 
               Column {
                 id: branchColumn
@@ -972,9 +1543,9 @@ Item {
 
                 Text {
                   width: parent.width
-                  visible: root.branches.length === 0
+                  visible: root.shownBranches.length === 0
                   textFormat: Text.PlainText
-                  text: strings.t("branches.empty")
+                  text: root.query.length > 0 ? strings.t("search.empty") : strings.t("branches.empty")
                   color: root.foreground
                   opacity: 0.62
                   font.family: Style.font.family
@@ -984,17 +1555,19 @@ Item {
 
                 Repeater {
                   id: branchRepeater
-                  model: root.branches
+                  model: root.shownBranches
                   delegate: Rectangle {
                     id: branchRow
+                    required property int index
                     required property var modelData
                     readonly property var branch: modelData
                     property bool hovered: false
                     readonly property bool selected: branchRow.branch.name === root.focusBranch && root.focusBranch.length > 0
+                    readonly property bool keyed: root.paneActive("branches") && index === root.branchCursor
                     width: branchColumn.width
                     height: branchBody.implicitHeight + Style.spacing.md
                     radius: Style.space(6)
-                    color: branchRow.selected || branchRow.hovered ? Commons.Color.menu.selectedBackground : "transparent"
+                    color: branchRow.keyed || branchRow.selected || branchRow.hovered ? Commons.Color.menu.selectedBackground : "transparent"
 
                     Rectangle {
                       anchors.left: parent.left
@@ -1006,20 +1579,42 @@ Item {
 
                     Column {
                       id: branchBody
+                      z: 1
                       width: parent.width - Style.spacing.md * 2
                       x: Style.spacing.md
                       y: Style.spacing.sm
                       spacing: Style.spacing.xs
 
-                      Text {
+                      Row {
                         width: parent.width
-                        textFormat: Text.PlainText
-                        text: branchRow.branch.name || ""
-                        color: branchRow.selected ? Commons.Color.accent : root.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.weight: branchRow.selected || branchRow.branch.current ? Font.DemiBold : Font.Normal
-                        elide: Text.ElideRight
+                        spacing: Style.spacing.sm
+
+                        Text {
+                          width: Math.max(0, parent.width - branchCopy.implicitWidth - Style.spacing.sm)
+                          textFormat: Text.PlainText
+                          text: branchRow.branch.name || ""
+                          color: branchRow.selected ? Commons.Color.accent : root.foreground
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                          font.weight: branchRow.selected || branchRow.branch.current ? Font.DemiBold : Font.Normal
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          id: branchCopy
+                          textFormat: Text.PlainText
+                          text: root.copyFlash === ("branch:" + (branchRow.branch.name || "")) ? strings.t("copied") : strings.t("copy")
+                          color: Commons.Color.accent
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+
+                          MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -Style.spacing.xs
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.copyText(branchRow.branch.name, "branch:" + (branchRow.branch.name || ""))
+                          }
+                        }
                       }
 
                       Text {
@@ -1130,8 +1725,8 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: strings.t("history")
-                color: root.foreground
-                opacity: 0.62
+                color: root.paneActive("commits") ? Commons.Color.accent : root.foreground
+                opacity: root.paneActive("commits") ? 1 : 0.62
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
               }
@@ -1157,6 +1752,23 @@ Item {
                   font.weight: Font.DemiBold
                   elide: Text.ElideMiddle
                 }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.copyText(root.focusBranch, "branch:" + root.focusBranch)
+                }
+              }
+
+              Text {
+                id: focusCopy
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.focusBranch.length > 0
+                textFormat: Text.PlainText
+                text: root.copyFlash === ("branch:" + root.focusBranch) ? strings.t("copied") : strings.t("copy")
+                color: Commons.Color.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
               }
             }
 
@@ -1171,6 +1783,8 @@ Item {
               contentWidth: width
               contentHeight: historyColumn.implicitHeight
               boundsBehavior: Flickable.StopAtBounds
+              ScrollBar.vertical: ThinScrollBar {}
+              ScrollIndicator.vertical: ThinScrollIndicator {}
 
               Column {
                 id: historyColumn
@@ -1178,9 +1792,9 @@ Item {
 
                 Text {
                   width: parent.width
-                  visible: root.commits.length === 0
+                  visible: root.shownCommits.length === 0
                   textFormat: Text.PlainText
-                  text: strings.t("history.empty")
+                  text: root.query.length > 0 ? strings.t("search.empty") : strings.t("history.empty")
                   color: root.foreground
                   opacity: 0.62
                   font.family: Style.font.family
@@ -1189,12 +1803,14 @@ Item {
                 }
 
                 Repeater {
-                  model: root.commits
+                  model: root.shownCommits
                   delegate: Item {
                     id: commitRow
+                    required property int index
                     required property var modelData
                     readonly property var commit: modelData
                     property bool hovered: false
+                    readonly property bool keyed: root.paneActive("commits") && index === root.commitCursor
                     readonly property bool carriesFocus: root.carries(commitRow.commit.refs, root.focusBranch)
                     width: historyColumn.width
                     height: root.rowHeight
@@ -1202,7 +1818,7 @@ Item {
                     Rectangle {
                       anchors.fill: parent
                       radius: Style.space(6)
-                      color: commitRow.hovered ? Commons.Color.menu.selectedBackground : "transparent"
+                      color: commitRow.keyed || commitRow.hovered ? Commons.Color.menu.selectedBackground : "transparent"
                     }
 
                     Item {
@@ -1210,7 +1826,7 @@ Item {
                       anchors.left: parent.left
                       anchors.top: parent.top
                       anchors.bottom: parent.bottom
-                      width: Math.max(root.laneWidth, root.laneCount * root.laneWidth)
+                      width: Math.max(root.laneWidth, root.shownLanes * root.laneWidth)
 
                       Canvas {
                         anchors.fill: parent
@@ -1240,15 +1856,30 @@ Item {
                       textFormat: Text.PlainText
                       text: commitRow.commit.short || ""
                       color: Commons.Color.accent
-                      font.family: Style.font.family
+                      font.family: root.monoFamily
+                      font.families: root.monoFamilies
                       font.pixelSize: Style.font.caption
                       elide: Text.ElideRight
+                    }
+
+                    Text {
+                      id: hashCopy
+                      anchors.left: hashText.right
+                      anchors.leftMargin: visible ? Style.spacing.xs : 0
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: commitRow.hovered || commitRow.keyed || root.copyFlash === ("sha:" + (commitRow.commit.hash || ""))
+                      width: visible ? implicitWidth : 0
+                      textFormat: Text.PlainText
+                      text: root.copyFlash === ("sha:" + (commitRow.commit.hash || "")) ? strings.t("copied") : strings.t("copy")
+                      color: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
                     }
 
                     Rectangle {
                       id: focusPill
                       visible: commitRow.carriesFocus
-                      anchors.left: hashText.right
+                      anchors.left: hashCopy.right
                       anchors.leftMargin: visible ? Style.spacing.sm : 0
                       anchors.verticalCenter: parent.verticalCenter
                       width: visible ? focusPillText.width + Style.spacing.sm * 2 : 0
@@ -1320,6 +1951,16 @@ Item {
                       onEntered: commitRow.hovered = true
                       onExited: commitRow.hovered = false
                       onClicked: root.openCommit(commitRow.commit.hash)
+                    }
+
+                    MouseArea {
+                      z: 3
+                      anchors.left: hashText.left
+                      anchors.right: hashCopy.right
+                      anchors.top: parent.top
+                      anchors.bottom: parent.bottom
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.copyText(commitRow.commit.hash, "sha:" + (commitRow.commit.hash || ""))
                     }
 
                     MouseArea {
@@ -1395,7 +2036,7 @@ Item {
 
         Item {
           id: detailPane
-          anchors.top: messageText.visible ? messageText.bottom : (viewLabel.visible ? viewLabel.bottom : dirtyLabel.bottom)
+          anchors.top: headerStack.bottom
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: hint.top
@@ -1410,7 +2051,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: Math.max(backLabel.implicitHeight, hashLabel.implicitHeight)
+            height: Math.max(backLabel.implicitHeight, hashLabel.implicitHeight, hashCopy.implicitHeight)
 
             Text {
               id: backLabel
@@ -1424,15 +2065,41 @@ Item {
             }
 
             Text {
-              id: hashLabel
+              id: hashCopy
               anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.copyFlash === ("sha:" + (detailPane.commit ? String(detailPane.commit.hash || "") : root.detailHash)) ? strings.t("copied") : strings.t("copy")
+              color: Commons.Color.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+
+              MouseArea {
+                anchors.fill: parent
+                anchors.margins: -Style.spacing.xs
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyText(detailPane.commit ? String(detailPane.commit.hash || "") : root.detailHash, "sha:" + (detailPane.commit ? String(detailPane.commit.hash || "") : root.detailHash))
+              }
+            }
+
+            Text {
+              id: hashLabel
+              anchors.right: hashCopy.left
+              anchors.rightMargin: Style.spacing.sm
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: detailPane.commit ? String(detailPane.commit.short || "") : root.detailHash.substring(0, 12)
               color: root.foreground
               opacity: 0.62
-              font.family: Style.font.family
+              font.family: root.monoFamily
+              font.families: root.monoFamilies
               font.pixelSize: Style.font.caption
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyText(detailPane.commit ? String(detailPane.commit.hash || "") : root.detailHash, "sha:" + (detailPane.commit ? String(detailPane.commit.hash || "") : root.detailHash))
+              }
             }
 
             MouseArea {
@@ -1445,8 +2112,8 @@ Item {
             }
           }
 
-          Flickable {
-            id: detailFlick
+          ListView {
+            id: detailList
             anchors.top: backRow.bottom
             anchors.left: parent.left
             anchors.right: parent.right
@@ -1454,16 +2121,23 @@ Item {
             anchors.topMargin: Style.spacing.md
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            contentWidth: Math.max(width, detailColumn.childrenRect.width)
-            contentHeight: detailColumn.height
+            flickableDirection: Flickable.HorizontalAndVerticalFlick
+            cacheBuffer: Style.space(1200)
+            reuseItems: true
+            keyNavigationEnabled: false
+            model: root.diffLines
+            contentWidth: Math.max(width, root.detailContentWidth)
+            headerPositioning: ListView.InlineHeader
+            ScrollBar.vertical: ThinScrollBar {}
+            ScrollIndicator.vertical: ThinScrollIndicator {}
 
-            Column {
-              id: detailColumn
-              width: detailFlick.width
+            header: Column {
+              id: detailHeader
+              width: Math.max(detailList.width, root.detailContentWidth)
               spacing: Style.spacing.sm
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: root.detailLoading
                 textFormat: Text.PlainText
                 text: strings.t("detail.loading")
@@ -1475,7 +2149,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: root.detailError.length > 0 && !root.detailLoading
                 textFormat: Text.PlainText
                 text: strings.t("detail.error")
@@ -1486,7 +2160,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: detailPane.commit !== null && !root.detailLoading
                 textFormat: Text.PlainText
                 text: detailPane.commit ? String(detailPane.commit.subject || "") : ""
@@ -1498,7 +2172,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: text.length > 0 && !root.detailLoading
                 textFormat: Text.PlainText
                 text: root.personText(detailPane.commit)
@@ -1510,7 +2184,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: detailPane.commit !== null && !root.detailLoading && text.length > 0
                 textFormat: Text.PlainText
                 text: detailPane.commit ? root.dateText(detailPane.commit.date || "") : ""
@@ -1521,7 +2195,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: detailPane.commit && detailPane.commit.merge === true && !root.detailLoading
                 textFormat: Text.PlainText
                 text: strings.t("detail.merge")
@@ -1543,7 +2217,7 @@ Item {
               }
 
               Flow {
-                width: detailFlick.width
+                width: detailHeader.width
                 spacing: Style.spacing.md
                 visible: detailPane.parents.length > 0 && !root.detailLoading
 
@@ -1556,7 +2230,8 @@ Item {
                     textFormat: Text.PlainText
                     text: parentHash.substring(0, 12)
                     color: Commons.Color.accent
-                    font.family: Style.font.family
+                    font.family: root.monoFamily
+                    font.families: root.monoFamilies
                     font.pixelSize: Style.font.caption
 
                     MouseArea {
@@ -1569,7 +2244,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: detailPane.commit && String(detailPane.commit.body || "").trim().length > 0 && !root.detailLoading
                 textFormat: Text.PlainText
                 text: detailPane.commit ? String(detailPane.commit.body || "").trim() : ""
@@ -1594,8 +2269,10 @@ Item {
                 textFormat: Text.PlainText
                 text: detailPane.commit ? String(detailPane.commit.stat || "").trim() : ""
                 color: root.foreground
-                font.family: Style.font.family
+                font.family: root.monoFamily
+                font.families: root.monoFamilies
                 font.pixelSize: Style.font.caption
+                wrapMode: Text.NoWrap
               }
 
               Text {
@@ -1609,7 +2286,7 @@ Item {
               }
 
               Text {
-                width: detailFlick.width
+                width: detailHeader.width
                 visible: detailPane.commit !== null && !root.detailLoading && root.diffLines.length === 0
                 textFormat: Text.PlainText
                 text: strings.t("detail.empty")
@@ -1620,41 +2297,41 @@ Item {
                 wrapMode: Text.WordWrap
               }
 
-              Column {
-                spacing: 0
-                width: Math.max(implicitWidth, detailFlick.width)
+            }
 
-                Repeater {
-                  model: root.diffLines.length
-                  delegate: Item {
-                    id: diffRow
-                    required property int index
-                    readonly property string line: (index >= 0 && index < root.diffLines.length) ? String(root.diffLines[index]) : ""
-                    readonly property string kind: root.diffKind(line)
-                    width: Math.max(lineText.implicitWidth + Style.spacing.sm * 2, detailFlick.width)
-                    implicitWidth: width
-                    height: Math.max(lineText.implicitHeight, 1)
+            delegate: Item {
+              id: diffRow
+              required property int index
+              required property var modelData
+              readonly property string line: String(modelData || "")
+              readonly property string kind: root.diffKind(line)
+              width: Math.max(detailList.width, root.detailContentWidth)
+              height: Math.max(lineText.implicitHeight, 1)
 
-                    Rectangle {
-                      anchors.fill: parent
-                      color: root.diffBackground(diffRow.kind)
-                    }
-
-                    Text {
-                      id: lineText
-                      x: Style.spacing.sm
-                      textFormat: Text.PlainText
-                      text: diffRow.line.length > 0 ? diffRow.line : " "
-                      color: root.diffTextColor(diffRow.kind)
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                    }
-                  }
-                }
+              Rectangle {
+                anchors.fill: parent
+                color: root.diffBackground(diffRow.kind)
               }
 
               Text {
-                width: detailFlick.width
+                id: lineText
+                x: Style.spacing.sm
+                textFormat: Text.PlainText
+                text: diffRow.line.length > 0 ? diffRow.line : " "
+                color: root.diffTextColor(diffRow.kind)
+                font.family: root.monoFamily
+                font.families: root.monoFamilies
+                font.pixelSize: Style.font.caption
+              }
+            }
+
+            footer: Item {
+              width: Math.max(detailList.width, root.detailContentWidth)
+              height: truncNote.visible ? truncNote.implicitHeight + Style.spacing.sm : 0
+
+              Text {
+                id: truncNote
+                width: parent.width
                 visible: detailPane.commit && (detailPane.commit.truncated === true || root.diffCut) && !root.detailLoading
                 textFormat: Text.PlainText
                 text: strings.t("detail.truncated")

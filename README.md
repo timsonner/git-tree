@@ -24,6 +24,10 @@ Recents, Trash, a plugin view, and a remote mount do not match, so the overlay s
 
 The graph includes every ref, up to 100 commits. The list on the left is local branches, up to 80, and any merged branch from that same graph whose ref is already gone.
 
+Up and Down, and j and k, move the highlight in the list that has the keyboard. Enter reviews the highlighted branch or opens the highlighted commit. Tab, Shift+Tab, Left, and Right move between the branch list and the commit list. Slash focuses a filter that narrows both lists by branch name, commit subject, or SHA. Esc clears that filter when it has text. With an empty filter, Esc still steps back from a commit, then from a branch, then closes the overlay.
+
+A dirty work tree shows how many files are staged, modified, and untracked. Click that line to show or hide the file list. The list is read-only. Click Copy beside a branch name or a commit hash to put it on the clipboard. The text is written to `wl-copy` on standard input.
+
 ## What you set up
 
 The install command does not add keys. Copy `bindings.snippet.lua` into `~/.config/hypr/bindings.lua` only if you want the shortcut. If Escape is already bound, do not bind it a second time. Add the Git Tree check to that dismiss function instead. The snippet says how.
@@ -63,8 +67,15 @@ If an AI agent is doing the install for you, point it at `AGENTS.md`. The agent 
 | Key | Files focused, overlay closed | Overlay open |
 |---|---|---|
 | Super+Ctrl+G | Opens the history for the folder Files is showing | Closes the overlay |
-| Escape | Passes through, unless another bind consumes it | Returns to the history when a commit is open. From a branch, returns to the current branch. Otherwise closes the overlay. The compositor bind runs before an input method |
+| Escape | Passes through, unless another bind consumes it | Clears a filter that has text. Otherwise returns to the history when a commit is open. From a branch, returns to the current branch. Otherwise closes the overlay. The compositor bind runs before an input method |
+| Up, Down, j, k | | Moves the highlight in the active list. In a commit, j and k scroll the diff |
+| Enter | | Reviews the highlighted branch, or opens the highlighted commit |
+| Tab, Shift+Tab, Left, Right | | Moves between the branch list and the commit list |
+| Slash | | Focuses the filter. It matches branch names, commit subjects, and SHAs |
+| Esc, filter has text | | Clears the filter and leaves the overlay open |
 | Click a branch | | Reviews that branch. The row says Viewing. The checkout does not change. Click the same branch again to return to the whole repository |
+| Click Copy | | Copies that branch name or commit SHA. The text goes to `wl-copy` on standard input |
+| Click the dirty line | | Shows or hides staged, modified, and untracked files. Nothing is staged, discarded, or committed |
 | Hover a graph line | | Shows that line's branch name, including a remote line or a branch named by a merge |
 | Click a graph line | | Selects that branch in the list when the list includes it, and reviews its commits |
 | Click a commit | | Opens that commit: message, file summary, and diff |
@@ -116,6 +127,6 @@ omarchy restart shell
 
 A split Files window uses the active pane. Two Files windows share one process, and Files points the working directory at the window that is active.
 
-The overlay does not checkout a branch, commit, or change any file. Clicking a branch only changes which commits are listed. It runs `git` with hooks disabled and does not follow a `log`, `status`, `show`, or `switch` alias. Repository fsmonitor programs, clean and process filters, diff drivers, pagers, and submodule recursion are not run. A missing promisor object stays missing: the repository's ssh command, git proxy, and credential helper are not started. Branch names and commit text stay off the command line.
+The overlay does not checkout a branch, commit, or change any file. Clicking a branch only changes which commits are listed. The dirty file list does not stage, discard, or commit. It runs `git` with hooks disabled and does not follow a `log`, `status`, `show`, or `switch` alias. Repository fsmonitor programs, clean and process filters, diff drivers, pagers, and submodule recursion are not run. A missing promisor object stays missing: the repository's ssh command, git proxy, and credential helper are not started. Branch names, commit text, and changed paths stay off the command line. Copying a name or a SHA runs `wl-copy` with no arguments and writes the text to its standard input.
 
 A commit's diff is the change against its first parent, including for a merge. The patch is capped, so a very large change says it was truncated. Repo diff drivers and attributes are not used.

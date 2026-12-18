@@ -1,7 +1,8 @@
 #!/bin/bash
 
 # Read the focused Files window and print one JSON object:
-# branches, recent commits, and whether the folder is a git work tree.
+# branches, recent commits, whether the folder is a git work tree,
+# and a read-only summary of uncommitted files.
 # Files keeps its process working directory on the active pane. The window
 # title is only the folder name, so the title has to agree with that
 # directory before git runs.
@@ -338,14 +339,67 @@ head=$(clean_text "$head")
 detached=false
 [[ -n $branch ]] || detached=true
 
-dirty=false
+status_limit=262144
+entry_limit=80
+: > "$data/status.raw"
 set +e
 set +o pipefail
-probe=$(git_at 3 status --porcelain -uall --ignore-submodules=all 2>/dev/null | head -c 1)
+git_at 5 -c core.quotePath=true status --porcelain -uall --ignore-submodules=all 2>/dev/null | head -c $((status_limit + 1)) > "$data/status.raw"
 set -o pipefail
 set -e
-if [[ -n $probe ]]; then
-  dirty=true
+tr -d '\000' < "$data/status.raw" > "$data/status"
+if ! python3 - "$status_limit" "$entry_limit" "$data/status" "$data/worktree" <<'PY'
+import json
+import sys
+
+limit = int(sys.argv[1])
+entry_limit = int(sys.argv[2])
+src, dst = sys.argv[3], sys.argv[4]
+raw = open(src, "rb").read()
+byte_cut = len(raw) > limit
+if byte_cut:
+    raw = raw[:limit]
+if not raw.endswith(b"\n"):
+    cut = raw.rfind(b"\n")
+    raw = raw[:cut + 1] if cut >= 0 else b""
+text = raw.decode("utf-8", "replace")
+
+def unquote_git(path):
+    if len(path) < 2 or path[0] != '"' or path[-1] != '"':
+        return path
+    inner = path[1:-1]
+    try:
+        data = inner.encode("utf-8").decode("unicode_escape").encode("latin1")
+        return data.decode("utf-8", "replace")
+    except (UnicodeError, ValueError):
+        return inner
+
+rows = []
+for line in text.split("\n"):
+    if len(line) < 4 or line[2] != " ":
+        continue
+    status = line[:2]
+    if "!" in status:
+        continue
+    path = unquote_git(line[3:])
+    path = "".join(" " if ord(ch) < 32 else ch for ch in path)[:500]
+    if len(path) == 0:
+        continue
+    rows.append({"status": status, "path": path})
+
+summary = {
+    "dirty": len(rows) > 0,
+    "staged": sum(1 for row in rows if row["status"][0] not in " ?!"),
+    "modified": sum(1 for row in rows if row["status"][1] not in " ?!"),
+    "untracked": sum(1 for row in rows if row["status"] == "??"),
+    "entries": rows[:entry_limit],
+    "truncated": byte_cut or len(rows) > entry_limit,
+}
+with open(dst, "w", encoding="utf-8") as handle:
+    json.dump(summary, handle, ensure_ascii=False)
+PY
+then
+  fail "git-failed" "$title" "$path"
 fi
 
 sep=$'\x1f'
@@ -450,7 +504,7 @@ jq -nc \
   --rawfile viewing "$data/viewing" \
   --rawfile head "$data/head" \
   --argjson detached "$detached" \
-  --argjson dirty "$dirty" \
+  --slurpfile worktree "$data/worktree" \
   --rawfile branches "$data/branches" \
   --slurpfile merged "$data/merged" \
   --rawfile commits "$data/commits" '
@@ -476,7 +530,8 @@ jq -nc \
     end;
   def records:
     split("\n") | map(select(length > 0) | split("\u001f") | map(gsub("^\\s+|\\s+$"; "")));
-  {
+  ($worktree[0]) as $work
+  | {
     ok: true,
     path: $path,
     title: $title,
@@ -484,7 +539,14 @@ jq -nc \
     viewing: ($viewing | gsub("[\u0000-\u001f]"; "") | .[0:200]),
     head: ($head | clean),
     detached: $detached,
-    dirty: $dirty,
+    dirty: ($work.dirty == true),
+    worktree: {
+      staged: ($work.staged // 0),
+      modified: ($work.modified // 0),
+      untracked: ($work.untracked // 0),
+      entries: ($work.entries // []),
+      truncated: ($work.truncated == true)
+    },
     branches: (
       (
         ($branches | records)

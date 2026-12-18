@@ -173,13 +173,6 @@ Item {
       return chosen
     return "monospace"
   }
-  readonly property var monoFamilies: {
-    var chosen = root.monoFamily
-    var list = ["monospace", "DejaVu Sans Mono", "Noto Sans Mono"]
-    if (chosen.length > 0 && list.indexOf(chosen) < 0)
-      list.unshift(chosen)
-    return list
-  }
   readonly property int scrollGutter: Math.max(Style.space(14), Math.max(4, Style.space(5)) + Style.spacing.sm)
   readonly property real monoAdvance: monoProbe.width > 0 ? monoProbe.width / 16 : Style.font.caption * 0.6
   readonly property var shownBranches: {
@@ -1384,7 +1377,6 @@ Item {
                     text: String(modelData.status || "")
                     color: root.foreground
                     font.family: root.monoFamily
-                    font.families: root.monoFamilies
                     font.pixelSize: Style.font.caption
                   }
 
@@ -1394,7 +1386,6 @@ Item {
                     text: String(modelData.path || "")
                     color: root.foreground
                     font.family: root.monoFamily
-                    font.families: root.monoFamilies
                     font.pixelSize: Style.font.caption
                     elide: Text.ElideMiddle
                   }
@@ -1867,7 +1858,6 @@ Item {
                       text: commitRow.commit.short || ""
                       color: Commons.Color.accent
                       font.family: root.monoFamily
-                      font.families: root.monoFamilies
                       font.pixelSize: Style.font.caption
                       elide: Text.ElideRight
                     }
@@ -2102,7 +2092,6 @@ Item {
               color: root.foreground
               opacity: 0.62
               font.family: root.monoFamily
-              font.families: root.monoFamilies
               font.pixelSize: Style.font.caption
 
               MouseArea {
@@ -2240,7 +2229,6 @@ Item {
                     text: parentHash.substring(0, 12)
                     color: Commons.Color.accent
                     font.family: root.monoFamily
-                    font.families: root.monoFamilies
                     font.pixelSize: Style.font.caption
 
                     MouseArea {
@@ -2279,7 +2267,6 @@ Item {
                 text: detailPane.commit ? String(detailPane.commit.stat || "").trim() : ""
                 color: root.foreground
                 font.family: root.monoFamily
-                font.families: root.monoFamilies
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.NoWrap
               }
@@ -2329,7 +2316,6 @@ Item {
                 text: diffRow.line.length > 0 ? diffRow.line : " "
                 color: root.diffTextColor(diffRow.kind)
                 font.family: root.monoFamily
-                font.families: root.monoFamilies
                 font.pixelSize: Style.font.caption
               }
             }

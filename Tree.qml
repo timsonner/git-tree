@@ -148,15 +148,39 @@ Item {
       return strings.t("header.dirty")
     return strings.t("header.dirty") + "  " + parts.join("  ")
   }
-  readonly property string monoFamily: {
-    var family = ""
-    if (Style.font && Style.font.family)
-      family = String(Style.font.family)
-    if (family.length === 0)
-      family = "monospace"
-    return family
+  function styleMono() {
+    var font = (Style && Style.font) ? Style.font : null
+    if (!font)
+      return ""
+    var names = ["mono", "monoFamily", "monospace"]
+    var i
+    for (i = 0; i < names.length; i++) {
+      var value = ""
+      try {
+        value = font[names[i]]
+      } catch (e) {
+        value = ""
+      }
+      if (typeof value !== "string" || value.length === 0)
+        continue
+      return value
+    }
+    return ""
   }
-  readonly property var monoFamilies: [root.monoFamily, "monospace", "DejaVu Sans Mono", "Noto Sans Mono"]
+  readonly property string monoFamily: {
+    var chosen = root.styleMono()
+    if (chosen.length > 0)
+      return chosen
+    return "monospace"
+  }
+  readonly property var monoFamilies: {
+    var chosen = root.monoFamily
+    var list = ["monospace", "DejaVu Sans Mono", "Noto Sans Mono"]
+    if (chosen.length > 0 && list.indexOf(chosen) < 0)
+      list.unshift(chosen)
+    return list
+  }
+  readonly property int scrollGutter: Math.max(Style.space(14), Math.max(4, Style.space(5)) + Style.spacing.sm)
   readonly property real monoAdvance: monoProbe.width > 0 ? monoProbe.width / 16 : Style.font.caption * 0.6
   readonly property var shownBranches: {
     var q = String(root.query || "").replace(/^\s+|\s+$/g, "").toLowerCase()
@@ -1055,17 +1079,6 @@ Item {
     }
   }
 
-  component ThinScrollIndicator: ScrollIndicator {
-    implicitWidth: Math.max(3, Style.space(4))
-    padding: Math.max(1, Style.space(1))
-    contentItem: Rectangle {
-      implicitWidth: Math.max(2, Style.space(3))
-      radius: width / 2
-      color: root.foreground
-      opacity: 0.28
-    }
-  }
-
   Connections {
     target: Hyprland
     function onRawEvent(event) {
@@ -1355,7 +1368,7 @@ Item {
 
             Column {
               id: dirtyColumn
-              width: dirtyFlick.width
+              width: Math.max(0, dirtyFlick.width - root.scrollGutter)
               spacing: Style.spacing.xs
 
               Repeater {
@@ -1402,7 +1415,6 @@ Item {
             }
 
             ScrollBar.vertical: ThinScrollBar {}
-            ScrollIndicator.vertical: ThinScrollIndicator {}
           }
 
           Text {
@@ -1535,11 +1547,10 @@ Item {
               contentHeight: branchColumn.implicitHeight
               boundsBehavior: Flickable.StopAtBounds
               ScrollBar.vertical: ThinScrollBar {}
-              ScrollIndicator.vertical: ThinScrollIndicator {}
 
               Column {
                 id: branchColumn
-                width: branchFlick.width
+                width: Math.max(0, branchFlick.width - root.scrollGutter)
 
                 Text {
                   width: parent.width
@@ -1784,11 +1795,10 @@ Item {
               contentHeight: historyColumn.implicitHeight
               boundsBehavior: Flickable.StopAtBounds
               ScrollBar.vertical: ThinScrollBar {}
-              ScrollIndicator.vertical: ThinScrollIndicator {}
 
               Column {
                 id: historyColumn
-                width: historyFlick.width
+                width: Math.max(0, historyFlick.width - root.scrollGutter)
 
                 Text {
                   width: parent.width
@@ -2126,14 +2136,13 @@ Item {
             reuseItems: true
             keyNavigationEnabled: false
             model: root.diffLines
-            contentWidth: Math.max(width, root.detailContentWidth)
+            contentWidth: Math.max(width, root.detailContentWidth + root.scrollGutter)
             headerPositioning: ListView.InlineHeader
             ScrollBar.vertical: ThinScrollBar {}
-            ScrollIndicator.vertical: ThinScrollIndicator {}
 
             header: Column {
               id: detailHeader
-              width: Math.max(detailList.width, root.detailContentWidth)
+              width: Math.max(0, detailList.contentWidth - root.scrollGutter)
               spacing: Style.spacing.sm
 
               Text {
@@ -2305,7 +2314,7 @@ Item {
               required property var modelData
               readonly property string line: String(modelData || "")
               readonly property string kind: root.diffKind(line)
-              width: Math.max(detailList.width, root.detailContentWidth)
+              width: Math.max(Math.max(0, detailList.width - root.scrollGutter), root.detailContentWidth)
               height: Math.max(lineText.implicitHeight, 1)
 
               Rectangle {
@@ -2326,7 +2335,7 @@ Item {
             }
 
             footer: Item {
-              width: Math.max(detailList.width, root.detailContentWidth)
+              width: Math.max(0, detailList.contentWidth - root.scrollGutter)
               height: truncNote.visible ? truncNote.implicitHeight + Style.spacing.sm : 0
 
               Text {
